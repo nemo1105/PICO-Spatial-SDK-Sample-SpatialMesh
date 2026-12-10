@@ -64,6 +64,8 @@ Launch Android Studio, select **Open an Existing Project**, and choose the `Spat
 2. Enable **USB Debugging** on the device
 3. Click **Run 'app'** to deploy directly to your device
 
+Open SpatialMesh and allow access to spatial data when prompted. Look around to reveal the wireframe of nearby surfaces, then aim with your head and pinch or press the trigger to shoot. Shooting is available while the app receives fresh head tracking data. If you previously denied permission and Android no longer prompts, enable **Spatial data** in the device's app permissions.
+
 ## Project Structure
 
 Spatial Mesh Sample follows a modular ECS architecture to separate application logic from 3D resources:

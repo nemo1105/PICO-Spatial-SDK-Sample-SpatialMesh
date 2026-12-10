@@ -15,7 +15,12 @@
  */
 package com.pico.spatial.sample.spatialmesh.ui
 
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.util.Log
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
@@ -27,6 +32,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -56,6 +63,8 @@ import com.pico.spatial.sample.spatialmesh.ecs.systems.ShooterSystem
 import com.pico.spatial.sample.spatialmesh.manager.AmmoManager
 import com.pico.spatial.sample.spatialmesh.manager.GameplayManager
 import com.pico.spatial.sample.spatialmesh.manager.MeshScanManager
+import com.pico.spatial.tracking.DataProvider
+import com.pico.spatial.tracking.hmd.HMDTrackingData
 import com.pico.spatial.tracking.hmd.HMDTrackingProvider
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.Text
@@ -70,6 +79,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
 
 private const val TAG = "GameScene"
+private const val SPATIAL_DATA_PERMISSION = "com.picovr.permission.SPATIAL_DATA"
 private const val ENTITY_NAME_CAMERA_TARGET = "CameraTarget"
 private const val ENTITY_NAME_CONTROL_BUTTON = "control_button"
 private val VECTOR_CAMERA_OFFSET = Vector3(0f, -0.15f, -0.6f)
@@ -77,15 +87,30 @@ private val VECTOR_BUTTON_POSITION = Vector3(0f, -0.08f, 0f)
 
 @Composable
 fun MainStage() {
+    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var restartKey by remember { mutableIntStateOf(0) }
     var hasPaused by remember { mutableStateOf(false) }
+    var spatialDataGranted by remember(context) { mutableStateOf(hasSpatialDataPermission(context)) }
+    var permissionRequested by rememberSaveable { mutableStateOf(false) }
+    val permissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            spatialDataGranted = granted
+        }
 
-    DisposableEffect(lifecycleOwner) {
+    LaunchedEffect(Unit) {
+        if (!spatialDataGranted && !permissionRequested) {
+            permissionRequested = true
+            permissionLauncher.launch(SPATIAL_DATA_PERMISSION)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> hasPaused = true
                 Lifecycle.Event.ON_RESUME -> {
+                    spatialDataGranted = hasSpatialDataPermission(context)
                     if (hasPaused) {
                         hasPaused = false
                         restartKey += 1
@@ -98,11 +123,20 @@ fun MainStage() {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    key(restartKey) { MainStageContent() }
+    key(restartKey) {
+        MainStageContent(
+            spatialDataGranted = spatialDataGranted,
+            requestSpatialData = { permissionLauncher.launch(SPATIAL_DATA_PERMISSION) },
+        )
+    }
 }
 
+private fun hasSpatialDataPermission(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, SPATIAL_DATA_PERMISSION) ==
+        PackageManager.PERMISSION_GRANTED
+
 @Composable
-private fun MainStageContent() {
+private fun MainStageContent(spatialDataGranted: Boolean, requestSpatialData: () -> Unit) {
     val context = LocalContext.current
     val gameViewModel: GameViewModel = viewModel()
     val score by gameViewModel.score.collectAsState()
@@ -126,9 +160,10 @@ private fun MainStageContent() {
         remember(isSpatialEmulator) { if (!isSpatialEmulator) InteractionReceiver() else null }
 
     val hmdTrackingProvider = remember { HMDTrackingProvider() }
+    val shooterComponent = remember { ShooterComponent() }
 
     val cameraTarget =
-        remember(interactionReceiver, hmdTrackingProvider) {
+        remember(interactionReceiver, shooterComponent) {
             AnchorEntity(AnchorTarget.createCameraTarget()).apply {
                 setName(ENTITY_NAME_CAMERA_TARGET)
                 components[AnchorComponent::class.java]?.apply {
@@ -136,7 +171,7 @@ private fun MainStageContent() {
                 }
                 addChild(
                     GameplayManager.shooter.apply {
-                        components.set(ShooterComponent(hmdTrackingProvider))
+                        components.set(shooterComponent)
                     }
                 )
                 interactionReceiver?.let { addChild(it) }
@@ -145,12 +180,22 @@ private fun MainStageContent() {
 
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    DisposableEffect(spatialDataGranted) {
+        if (spatialDataGranted) MeshScanManager.subscribeMeshAnchorUpdate()
+        onDispose {
+            if (spatialDataGranted) MeshScanManager.unsubscribeMeshAnchorUpdate()
+        }
+    }
+
     LaunchedEffect(Unit) {
+        val headPoseListener = DataProvider.DataListener<HMDTrackingData> { data ->
+            shooterComponent.updateHeadPose(data.hmdPose, SystemClock.elapsedRealtime())
+        }
         try {
             // If any init step fails, throw to make the failure visible.
             AmmoManager.initialize()
-            MeshScanManager.subscribeMeshAnchorUpdate()
             registerSystem<AmmoSystem>()
+            hmdTrackingProvider.addListener(headPoseListener)
             hmdTrackingProvider.start()
             registerSystem<ShooterSystem>()
             AudioRepository.playBGM()
@@ -168,6 +213,7 @@ private fun MainStageContent() {
                     .onFailure { e ->
                         Log.e(TAG, "[cleanup] unregisterSystem<ShooterSystem> failed", e)
                     }
+                hmdTrackingProvider.removeListener(headPoseListener)
                 runCatching { hmdTrackingProvider.stop() }
                     .onFailure { e -> Log.e(TAG, "[cleanup] hmdTrackingProvider.stop failed", e) }
                 runCatching { unregisterSystem<AmmoSystem>() }
@@ -176,14 +222,6 @@ private fun MainStageContent() {
                     }
                 runCatching { GameplayManager.clear() }
                     .onFailure { e -> Log.e(TAG, "[cleanup] GameplayManager.clear failed", e) }
-                runCatching { MeshScanManager.unsubscribeMeshAnchorUpdate() }
-                    .onFailure { e ->
-                        Log.e(
-                            TAG,
-                            "[cleanup] MeshScanManager.unsubscribeMeshAnchorUpdate failed",
-                            e
-                        )
-                    }
                 runCatching { AudioRepository.stopBGM() }
                     .onFailure { e -> Log.e(TAG, "[cleanup] AudioRepository.stopBGM failed", e) }
                 runCatching { gameViewModel.reset() }
@@ -229,6 +267,8 @@ private fun MainStageContent() {
                     score = score,
                     showTip = showTip,
                     isSpatialEmulator = isSpatialEmulator,
+                    spatialDataGranted = spatialDataGranted,
+                    requestSpatialData = requestSpatialData,
                     onEmulatorFire = {
                         GameplayManager.markAsReadyToFire()
                         gameViewModel.hideTip()
@@ -244,6 +284,8 @@ private fun GameUIOverlay(
     score: Int,
     showTip: Boolean,
     isSpatialEmulator: Boolean,
+    spatialDataGranted: Boolean,
+    requestSpatialData: () -> Unit,
     onEmulatorFire: () -> Unit,
 ) {
     // UI overlay for tip and score
@@ -251,6 +293,11 @@ private fun GameUIOverlay(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        if (!spatialDataGranted) {
+            Button(onClick = requestSpatialData) {
+                Text(stringResource(R.string.allow_spatial_data), fontSize = 16.sp)
+            }
+        }
         if (isSpatialEmulator) {
             Button(onClick = onEmulatorFire) {
                 Text(stringResource(R.string.click_to_fire), fontSize = 16.sp)

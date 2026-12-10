@@ -16,28 +16,42 @@
 package com.pico.spatial.sample.spatialmesh.ecs.components
 
 import com.pico.spatial.core.ecs.Component
-import com.pico.spatial.tracking.hmd.HMDTrackingProvider
+import com.pico.spatial.tracking.hmd.HMDPose
+
+private const val MAX_TRACKING_AGE_MS = 250L
 
 /**
  * Component representing the shooter entity in the game.
  *
  * This component manages the state of the shooting mechanism, including whether the shooter is
- * ready to fire and tracking the current ammo.
- *
- * @param hmdTrackingProvider Optional HMD tracking provider for aiming
+ * ready to fire, the current ammo and the most recent head pose delivered by tracking.
  */
-class ShooterComponent(var hmdTrackingProvider: HMDTrackingProvider? = null) : Component() {
+class ShooterComponent : Component() {
+    private data class HeadPoseSample(val pose: HMDPose, val receivedAtMs: Long)
+
+    @Volatile private var headPoseSample: HeadPoseSample? = null
+
     /** Flag indicating if the shooter is ready to fire */
     var canFire: Boolean = false
 
     /** ID of the currently loaded ammo */
     var currentAmmoId: Int = -1
 
+    fun updateHeadPose(pose: HMDPose, receivedAtMs: Long) {
+        headPoseSample = HeadPoseSample(pose, receivedAtMs)
+    }
+
+    fun currentHeadPose(nowMs: Long): HMDPose? {
+        val sample = headPoseSample ?: return null
+        return sample.pose.takeIf { nowMs - sample.receivedAtMs <= MAX_TRACKING_AGE_MS }
+    }
+
     // You need to override the clone method to make the custom component clonable
     override fun clone(): ShooterComponent {
-        val clone = ShooterComponent(hmdTrackingProvider)
+        val clone = ShooterComponent()
         clone.canFire = canFire
         clone.currentAmmoId = currentAmmoId
+        clone.headPoseSample = headPoseSample
         return clone
     }
 }

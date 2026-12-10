@@ -53,11 +53,10 @@ object MeshScanManager {
     fun subscribeMeshAnchorUpdate() {
         // Ensure handlers run on main thread and individual failures don't cancel the whole scope.
         coroutineScope?.cancel()
-        coroutineScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
-        MeshTrackingManager.start()
+        val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+        coroutineScope = scope
         subscription =
             MeshTrackingManager.subscribeAnchorUpdate { anchorUpdate ->
-                val scope = coroutineScope ?: return@subscribeAnchorUpdate
                 scope.launch {
                     val anchorUUID = anchorUpdate.anchor.anchorUUID
                     when (anchorUpdate.event) {
@@ -71,6 +70,7 @@ object MeshScanManager {
                     }
                 }
             }
+        MeshTrackingManager.start()
     }
 
     fun unsubscribeMeshAnchorUpdate() {

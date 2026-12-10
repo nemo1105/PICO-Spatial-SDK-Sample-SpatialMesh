@@ -15,6 +15,7 @@
 -->
 <resources>
     <string name="app_name">SpatialMesh</string>
+    <string name="allow_spatial_data">Allow spatial data to show the room mesh</string>
     <string name="click_to_fire">Click to Fire 💣</string>
     <string name="score_format">Score: %1$d</string>
     <string name="fire_tip">Use pinch gesture or trigger button to fire!</string>

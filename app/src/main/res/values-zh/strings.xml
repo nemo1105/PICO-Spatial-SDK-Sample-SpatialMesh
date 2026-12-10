@@ -15,6 +15,7 @@
 -->
 <resources>
     <string name="app_name">空间网格</string>
+    <string name="allow_spatial_data">授权空间数据以显示房间网格</string>
     <string name="click_to_fire">点击发射 💣</string>
     <string name="score_format">得分: %1$d</string>
     <string name="fire_tip">使用捏合手势或扳机按钮进行发射！</string>

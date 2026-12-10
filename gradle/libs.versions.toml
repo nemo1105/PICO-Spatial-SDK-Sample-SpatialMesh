@@ -9,6 +9,7 @@ espressoCore = "3.7.0"
 androidLifecycle = "2.10.0"
 annotation = "1.7.0"
 appcompat = "1.6.1"
+activityCompose = "1.10.1"
 spotless = "7.0.2"
 
 [libraries]
@@ -29,6 +30,7 @@ androidx-lifecycle-viewmodel-compose = { group = "androidx.lifecycle", name = "l
 androidx-ui-tooling = { group = "androidx.compose.ui", name = "ui-tooling" }
 androidx-annotation = { group = "androidx.annotation", name = "annotation", version.ref = "annotation" }
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
+androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
 androidx-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
 
 [plugins]

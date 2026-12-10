@@ -15,6 +15,7 @@
  */
 package com.pico.spatial.sample.spatialmesh.ecs.systems
 
+import android.os.SystemClock
 import android.util.Log
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.EntityQueryCondition
@@ -54,11 +55,13 @@ class ShooterSystem : System() {
                 spawnAmmo(shooter, component)
             }
 
-            if (component.canFire && component.currentAmmoId != -1) {
-                val newData = component.hmdTrackingProvider?.latestData ?: return@forEach
-                fireAmmo(shooter, component, newData.hmdPose)
+            if (component.canFire) {
                 component.canFire = false
-                isTicking = true
+                val aimPose = component.currentHeadPose(SystemClock.elapsedRealtime())
+                if (aimPose != null && component.currentAmmoId != -1) {
+                    fireAmmo(shooter, component, aimPose)
+                    isTicking = true
+                }
             }
 
             if (isTicking) {
