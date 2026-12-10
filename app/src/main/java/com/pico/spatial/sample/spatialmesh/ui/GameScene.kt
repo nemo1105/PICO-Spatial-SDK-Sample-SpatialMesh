@@ -74,6 +74,7 @@ import com.pico.spatial.ui.foundation.dsl.registerSystem
 import com.pico.spatial.ui.foundation.dsl.unregisterSystem
 import com.pico.spatial.ui.foundation.gesture.TargetEntity
 import com.pico.spatial.ui.foundation.gesture.detectSpatialTapGesture
+import com.pico.spatial.ui.platform.LocalSpatialContainerStateManager
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
@@ -85,25 +86,28 @@ private const val ENTITY_NAME_CONTROL_BUTTON = "control_button"
 private val VECTOR_CAMERA_OFFSET = Vector3(0f, -0.15f, -0.6f)
 private val VECTOR_BUTTON_POSITION = Vector3(0f, -0.08f, 0f)
 
+private enum class PermissionPrompt {
+    Pending,
+    Showing,
+    Idle,
+}
+
 @Composable
 fun MainStage() {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val stageFocused by LocalSpatialContainerStateManager.current.isFocused
     var restartKey by remember { mutableIntStateOf(0) }
     var hasPaused by remember { mutableStateOf(false) }
     var spatialDataGranted by remember(context) { mutableStateOf(hasSpatialDataPermission(context)) }
-    var permissionRequested by rememberSaveable { mutableStateOf(false) }
+    var permissionPrompt by rememberSaveable {
+        mutableStateOf(if (spatialDataGranted) PermissionPrompt.Idle else PermissionPrompt.Pending)
+    }
     val permissionLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             spatialDataGranted = granted
+            permissionPrompt = PermissionPrompt.Idle
         }
-
-    LaunchedEffect(Unit) {
-        if (!spatialDataGranted && !permissionRequested) {
-            permissionRequested = true
-            permissionLauncher.launch(SPATIAL_DATA_PERMISSION)
-        }
-    }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -126,8 +130,23 @@ fun MainStage() {
     key(restartKey) {
         MainStageContent(
             spatialDataGranted = spatialDataGranted,
-            requestSpatialData = { permissionLauncher.launch(SPATIAL_DATA_PERMISSION) },
+            acceptsShootingInput = stageFocused && permissionPrompt == PermissionPrompt.Idle,
+            requestSpatialData = { permissionPrompt = PermissionPrompt.Pending },
         )
+    }
+
+    // Detach the game's input target before opening the system permission UI.
+    LaunchedEffect(permissionPrompt, stageFocused) {
+        if (permissionPrompt == PermissionPrompt.Pending && stageFocused) {
+            val alreadyGranted = hasSpatialDataPermission(context)
+            if (alreadyGranted) {
+                spatialDataGranted = true
+                permissionPrompt = PermissionPrompt.Idle
+            } else {
+                permissionPrompt = PermissionPrompt.Showing
+                permissionLauncher.launch(SPATIAL_DATA_PERMISSION)
+            }
+        }
     }
 }
 
@@ -136,7 +155,11 @@ private fun hasSpatialDataPermission(context: Context): Boolean =
         PackageManager.PERMISSION_GRANTED
 
 @Composable
-private fun MainStageContent(spatialDataGranted: Boolean, requestSpatialData: () -> Unit) {
+private fun MainStageContent(
+    spatialDataGranted: Boolean,
+    acceptsShootingInput: Boolean,
+    requestSpatialData: () -> Unit,
+) {
     val context = LocalContext.current
     val gameViewModel: GameViewModel = viewModel()
     val score by gameViewModel.score.collectAsState()
@@ -163,7 +186,7 @@ private fun MainStageContent(spatialDataGranted: Boolean, requestSpatialData: ()
     val shooterComponent = remember { ShooterComponent() }
 
     val cameraTarget =
-        remember(interactionReceiver, shooterComponent) {
+        remember(shooterComponent) {
             AnchorEntity(AnchorTarget.createCameraTarget()).apply {
                 setName(ENTITY_NAME_CAMERA_TARGET)
                 components[AnchorComponent::class.java]?.apply {
@@ -174,11 +197,22 @@ private fun MainStageContent(spatialDataGranted: Boolean, requestSpatialData: ()
                         components.set(shooterComponent)
                     }
                 )
-                interactionReceiver?.let { addChild(it) }
             }
         }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(cameraTarget, interactionReceiver, acceptsShootingInput) {
+        if (interactionReceiver != null && acceptsShootingInput) {
+            cameraTarget.addChild(interactionReceiver)
+            onDispose {
+                cameraTarget.removeChild(interactionReceiver)
+                shooterComponent.canFire = false
+            }
+        } else {
+            onDispose {}
+        }
+    }
 
     DisposableEffect(spatialDataGranted) {
         if (spatialDataGranted) MeshScanManager.subscribeMeshAnchorUpdate()
@@ -243,9 +277,10 @@ private fun MainStageContent(spatialDataGranted: Boolean, requestSpatialData: ()
     }
     SpatialView(
         modifier =
-            Modifier.pointerInput(interactionReceiver, context) {
-                interactionReceiver?.let {
-                    detectSpatialTapGesture(context, TargetEntity.hit(it)) {
+            Modifier.pointerInput(interactionReceiver, context, acceptsShootingInput) {
+                val receiver = interactionReceiver ?: return@pointerInput
+                if (acceptsShootingInput) {
+                    detectSpatialTapGesture(context, TargetEntity.hit(receiver)) {
                         GameplayManager.markAsReadyToFire()
                         gameViewModel.hideTip()
                     }
@@ -267,6 +302,7 @@ private fun MainStageContent(spatialDataGranted: Boolean, requestSpatialData: ()
                     score = score,
                     showTip = showTip,
                     isSpatialEmulator = isSpatialEmulator,
+                    acceptsShootingInput = acceptsShootingInput,
                     spatialDataGranted = spatialDataGranted,
                     requestSpatialData = requestSpatialData,
                     onEmulatorFire = {
@@ -284,6 +320,7 @@ private fun GameUIOverlay(
     score: Int,
     showTip: Boolean,
     isSpatialEmulator: Boolean,
+    acceptsShootingInput: Boolean,
     spatialDataGranted: Boolean,
     requestSpatialData: () -> Unit,
     onEmulatorFire: () -> Unit,
@@ -294,12 +331,12 @@ private fun GameUIOverlay(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (!spatialDataGranted) {
-            Button(onClick = requestSpatialData) {
+            Button(onClick = requestSpatialData, enabled = acceptsShootingInput) {
                 Text(stringResource(R.string.allow_spatial_data), fontSize = 16.sp)
             }
         }
         if (isSpatialEmulator) {
-            Button(onClick = onEmulatorFire) {
+            Button(onClick = onEmulatorFire, enabled = acceptsShootingInput) {
                 Text(stringResource(R.string.click_to_fire), fontSize = 16.sp)
             }
         }
